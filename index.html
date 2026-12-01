@@ -2578,6 +2578,12 @@
 
     function explainGeminiErrorHuman(rawErr) {
       const text = String(rawErr || 'Kendala tidak diketahui');
+      if (/load failed|failed to fetch|networkerror|network request failed/i.test(text)) {
+        return 'Koneksi ke Google Apps Script terputus. Pastikan internet aktif, URL /exec benar, dan saat Deploy di Apps Script dipilih: Execute as = Me serta Who has access = Anyone (Siapa saja).';
+      }
+      if (/abort|timeout|timed out/i.test(text)) {
+        return 'Waktu tunggu Jembatan AI habis (timeout). Server Google sedang sibuk atau jaringan lambat — silakan coba lagi.';
+      }
       if (/access_token_type_unsupported|401|api_key_invalid|unauthenticated/i.test(text)) {
         return 'Kunci API tidak valid atau terpotong (HTTP 401). Di Google AI Studio, klik nama kunci AQ. Anda lalu tekan tombol "Copy key" (pastikan 53 karakter penuh tanpa "...") dan pastikan tidak ada pembatasan layanan lain di Google Cloud Console.';
       }
@@ -4692,38 +4698,56 @@ Pedoman akurasi wajib:
         calculatedExpected,
         mathStatus,
         category: validCat,
-        accountName: String(obj.accountName || ''),
+        accountName: String(obj.accountName || '').trim(),
         items,
         note: String(obj.note || merchant).slice(0, 80),
-        rawText: cleaned,
-        engineSource: engineLabel
+        engineSource: engineLabel || '🌉 Full AI Jembatan',
+        rawText: cleaned
       };
+    }
+
+    async function postToGasBridgeWithTimeout(gasUrl, payloadObj, timeoutMs = 28000) {
+      const cleanUrl = String(gasUrl || '').trim();
+      if (!cleanUrl) throw new Error('URL Jembatan Google Apps Script belum diatur.');
+
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+      try {
+        const resp = await fetch(cleanUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payloadObj),
+          signal: controller ? controller.signal : undefined
+        });
+        const rawBody = await resp.text();
+        let data = null;
+        try {
+          data = JSON.parse(rawBody);
+        } catch (e) {
+          throw new Error('Apps Script mengembalikan HTML (bukan JSON). Pastikan saat Deploy dipilih: Who has access = Anyone (Siapa saja).');
+        }
+        if (!data || !data.ok || !data.text) {
+          if (data && !data.bridgeVersion) {
+            throw new Error('Google Apps Script masih menjalankan Versi 2 lama. Salin Kode Script v3 ke Code.gs lalu Terapkan sebagai Versi baru.');
+          }
+          throw new Error(data?.error || 'Jembatan Google Apps Script tidak mengembalikan hasil');
+        }
+        return data;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
 
     async function callGeminiViaGasBridge(imgObj, gasUrl) {
       updateScanProgress(45, '🌉 Mengirim struk ke Full AI Jembatan (Google Apps Script)...');
-      const resp = await fetch(gasUrl, {
-        method: 'POST',
-        body: JSON.stringify({
-          mode: 'receipt',
-          imageBase64: imgObj.geminiBase64 || imgObj.base64,
-          mimeType: imgObj.mimeType || 'image/jpeg',
-          prompt: buildGeminiReceiptPrompt()
-        })
-      });
-      const rawBody = await resp.text();
-      let data = null;
-      try {
-        data = JSON.parse(rawBody);
-      } catch (e) {
-        throw new Error('Apps Script mengembalikan HTML (bukan JSON). Pastikan saat Deploy dipilih: Who has access = Anyone (Siapa saja).');
-      }
-      if (!data || !data.ok || !data.text) {
-        if (data && !data.bridgeVersion) {
-          throw new Error('Google Apps Script masih menjalankan Versi 2 lama. Salin Kode Script v3 ke Code.gs lalu Terapkan sebagai Versi baru.');
-        }
-        throw new Error(data?.error || 'Jembatan Google Apps Script tidak mengembalikan hasil');
-      }
+      const data = await postToGasBridgeWithTimeout(gasUrl, {
+        mode: 'receipt',
+        expectJson: true,
+        imageBase64: imgObj.geminiBase64 || imgObj.base64,
+        mimeType: imgObj.mimeType || 'image/jpeg',
+        prompt: buildGeminiReceiptPrompt()
+      }, 32000);
       updateScanProgress(92, `✨ Merapikan hasil ${data.model || 'Gemini Vision'}...`);
       return normalizeGeminiReceiptJson(data.text, `🌉 Full AI Jembatan (${data.model || 'Gemini Vision'})`);
     }
@@ -5922,9 +5946,18 @@ Pedoman akurasi wajib:
     }
 
     // =========================================================================
-    // 12. ASISTEN CHAT AI (INDONESIAN NLP + HYBRID RECEIPT VISION)
+    // 12. ASISTEN CHAT AI (HYBRID AI JEMBATAN + INDONESIAN NLP & VISION)
     // =========================================================================
+    function updateChatBridgeStatus() {
+      const subEl = document.querySelector('#modal-chat .chat-panel > div:first-child > div:nth-child(2) > div:nth-child(2)');
+      if (!subEl) return;
+      const hasBridge = Boolean(getSavedGasBridgeUrl());
+      subEl.style.color = hasBridge ? 'var(--accent-green)' : 'var(--accent-blue)';
+      subEl.textContent = hasBridge ? '● 🌉 Terhubung AI Jembatan' : '● 🧠 AI Lokal Siap';
+    }
+
     function openChatModal() {
+      updateChatBridgeStatus();
       if (!chatMessages.length) {
         chatMessages.push({
           role: 'ai',
@@ -5959,7 +5992,9 @@ Pedoman akurasi wajib:
       if (!file) return;
       e.target.value = '';
       try {
-        chatAttachment = await compressImageFile(file);
+        const prepared = await prepareImageForFullAIBridge(file, 0);
+        prepared.rawFile = file;
+        chatAttachment = prepared;
         const bar = document.getElementById('chat-attach-bar');
         const img = document.getElementById('chat-attach-img');
         if (img) img.src = chatAttachment.dataUrl;
@@ -5993,9 +6028,91 @@ Pedoman akurasi wajib:
                 </div>`).join('')}
             </div>`
           : '';
-        return `<div class="bubble-ai"><div style="white-space:pre-line;line-height:1.45;">${esc(m.text)}</div>${actionsHTML}</div>`;
+        const bridgeBtnHTML = m.showBridgeFixBtn
+          ? `<div style="margin-top:8px;">
+              <button type="button" class="btn btn-soft-blue btn-sm" onclick="closeModal('modal-chat');openSettingsModal();">⚙️ Cek Pengaturan Jembatan</button>
+            </div>`
+          : '';
+        return `<div class="bubble-ai"><div style="white-space:pre-line;line-height:1.45;">${esc(m.text)}</div>${actionsHTML}${bridgeBtnHTML}</div>`;
       }).join('');
       feed.scrollTop = feed.scrollHeight;
+    }
+
+    async function callChatViaGasBridge(userText, gasUrl) {
+      const accSummary = state.accounts.map(a => `${a.name} (${a.type}): ${formatRp(a.balance)}`).join('; ');
+      const catNames = CATEGORIES.map(c => c.id).join(', ');
+      const prompt = `Anda adalah Asisten Keuangan Pribadi Xazyer Planner (Bahasa Indonesia).
+Data rekening pengguna saat ini: ${accSummary}.
+Kategori tersedia: ${catNames}.
+Tanggal hari ini: ${todayISO(0)}.
+
+Analisis pesan pengguna: "${userText}"
+Kembalikan HANYA JSON valid (tanpa markdown) dengan format:
+{
+  "reply": "Jawaban singkat, ramah, dan membantu dalam bahasa Indonesia",
+  "transactions": [
+    {
+      "type": "expense atau income atau transfer",
+      "accountName": "Nama rekening sumber sesuai daftar rekening pengguna",
+      "toAccountName": "Nama rekening tujuan jika type=transfer, selain itu kosong",
+      "amount": 0,
+      "adminFee": 0,
+      "category": "Salah satu kategori tersedia",
+      "date": "${todayISO(0)}",
+      "note": "Judul singkat transaksi"
+    }
+  ]
+}
+Jika pengguna hanya bertanya saldo/analisa dan tidak meminta mencatat transaksi, isi "transactions": [].`;
+
+      const data = await postToGasBridgeWithTimeout(gasUrl, {
+        mode: 'chat',
+        expectJson: true,
+        prompt
+      }, 22000);
+
+      const rawClean = String(data.text || '')
+        .replace(/^```json\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+      const jsonMatch = rawClean.match(/\{[\s\S]*\}/);
+      const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawClean);
+
+      const items = [];
+      if (Array.isArray(parsed.transactions)) {
+        for (const t of parsed.transactions) {
+          const amount = Math.max(0, parseNum(t.amount));
+          if (amount <= 0) continue;
+          const type = ['income', 'expense', 'transfer'].includes(t.type) ? t.type : 'expense';
+          const accId = matchAccountIdByName(t.accountName);
+          const toAccId = type === 'transfer' ? matchAccountIdByName(t.toAccountName) : '';
+          const validCat = CATEGORIES.find(c => c.id.toLowerCase() === String(t.category || '').toLowerCase())?.id || (type === 'transfer' ? 'Transfer' : 'Lainnya');
+          const uid = 'ai_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+          const itemObj = {
+            uid,
+            type,
+            accountId: accId,
+            toAccountId: toAccId,
+            accountName: type === 'transfer'
+              ? `${getAccountById(accId)?.name || 'Sumber'} → ${getAccountById(toAccId)?.name || 'Tujuan'}`
+              : (getAccountById(accId)?.name || 'Rekening'),
+            amount,
+            adminFee: Math.max(0, parseNum(t.adminFee)),
+            category: validCat,
+            date: /^\d{4}-\d{2}-\d{2}$/.test(String(t.date || '')) ? t.date : todayISO(0),
+            note: String(t.note || validCat).slice(0, 80),
+            saved: false
+          };
+          items.push(itemObj);
+          window.__aiSuggestedItems.push(itemObj);
+        }
+      }
+
+      return {
+        reply: String(parsed.reply || (items.length ? `Siap! Saya menemukan ${items.length} transaksi untuk disimpan:` : 'Siap membantu!')),
+        items,
+        model: data.model || 'Gemini 3'
+      };
     }
 
     function parseIndonesianTransactionsNLP(text) {
@@ -6116,31 +6233,42 @@ Pedoman akurasi wajib:
 
       inp.value = '';
       clearChatAttach();
-      chatMessages.push({ role: 'user', text: text || '📷 [Mengirim foto struk ke Full AI Jembatan]' });
+      chatMessages.push({ role: 'user', text: text || '📷 [Mengirim foto struk ke AI]' });
       renderChatFeed();
 
       const typingEl = document.getElementById('chat-typing');
       typingEl?.classList.remove('hidden');
 
+      const gasUrl = getSavedGasBridgeUrl();
+
       try {
         if (att) {
           let parsed = null;
           let usedBridge = false;
-          const gasUrl = getSavedGasBridgeUrl();
+          let fallbackNotice = '';
+
           if (gasUrl) {
-            parsed = await callGeminiViaGasBridge(att, gasUrl);
-            usedBridge = true;
+            try {
+              parsed = await callGeminiViaGasBridge(att, gasUrl);
+              usedBridge = true;
+            } catch (bridgeErr) {
+              fallbackNotice = explainGeminiErrorHuman(bridgeErr.message);
+              const ocrReady = att.rawFile ? await preprocessReceiptForOCR(att.rawFile, true, 0) : att;
+              parsed = await scanReceiptOffline100(ocrReady);
+            }
           } else {
-            parsed = await scanReceiptOffline100(att);
+            const ocrReady = att.rawFile ? await preprocessReceiptForOCR(att.rawFile, true, 0) : att;
+            parsed = await scanReceiptOffline100(ocrReady);
           }
 
           const uid = 'ai_' + Date.now().toString(36);
+          const accId = matchAccountIdByName(parsed.accountName);
           const itemObj = {
             uid,
             type: 'expense',
-            accountId: matchAccountIdByName(parsed.accountName),
+            accountId: accId,
             toAccountId: '',
-            accountName: getAccountById(matchAccountIdByName(parsed.accountName))?.name || 'Rekening',
+            accountName: getAccountById(accId)?.name || 'Rekening',
             amount: parsed.total,
             adminFee: 0,
             category: parsed.category,
@@ -6148,15 +6276,47 @@ Pedoman akurasi wajib:
             note: parsed.note || parsed.merchant,
             saved: false
           };
-          window.__aiSuggestedItems.push(itemObj);
+          if (parsed.total > 0) window.__aiSuggestedItems.push(itemObj);
+
+          const statusHeader = usedBridge
+            ? '🌉 [Full AI Jembatan]'
+            : fallbackNotice
+              ? '🧠 [Dialihkan Otomatis ke AI Lokal]'
+              : '🧠 [AI Lokal]';
+
+          const bodyReply = parsed.total > 0
+            ? `${statusHeader} Struk terbaca dari ${parsed.merchant} (${parsed.items.length} item, Total ${formatRp(parsed.total)}). Klik Simpan untuk mencatat:${fallbackNotice ? `\n\nℹ️ Info Jembatan: ${fallbackNotice}` : ''}`
+            : `${statusHeader} Foto diterima, namun total angka belum terbaca jelas. Gunakan menu Struk untuk mengecek rincian foto.${fallbackNotice ? `\n\nℹ️ Info Jembatan: ${fallbackNotice}` : ''}`;
+
           chatMessages.push({
             role: 'ai',
-            text: parsed.total > 0
-              ? `${usedBridge ? '🌉 [Full AI Jembatan]' : '🧠 [AI Lokal]'} Struk terbaca dari ${parsed.merchant} (${parsed.items.length} item, Total ${formatRp(parsed.total)}). Klik Simpan untuk mencatat:`
-              : 'Foto diterima, namun total angka belum terbaca jelas. Gunakan menu Struk untuk mengecek rincian foto.',
-            items: parsed.total > 0 ? [itemObj] : []
+            text: bodyReply,
+            items: parsed.total > 0 ? [itemObj] : [],
+            showBridgeFixBtn: Boolean(fallbackNotice)
           });
         } else {
+          if (gasUrl) {
+            try {
+              const bridgeChat = await callChatViaGasBridge(text, gasUrl);
+              chatMessages.push({
+                role: 'ai',
+                text: `🌉 ${bridgeChat.reply}`,
+                items: bridgeChat.items
+              });
+              return;
+            } catch (bridgeErr) {
+              const localParsed = parseIndonesianTransactionsNLP(text);
+              const reason = explainGeminiErrorHuman(bridgeErr.message);
+              chatMessages.push({
+                role: 'ai',
+                text: `🧠 ${localParsed.reply}\n\nℹ️ AI Jembatan dialihkan ke mode lokal (${reason})`,
+                items: localParsed.items,
+                showBridgeFixBtn: true
+              });
+              return;
+            }
+          }
+
           const localParsed = parseIndonesianTransactionsNLP(text);
           chatMessages.push({
             role: 'ai',
@@ -6167,7 +6327,8 @@ Pedoman akurasi wajib:
       } catch (err) {
         chatMessages.push({
           role: 'ai',
-          text: `Kendala AI Jembatan: ${explainGeminiErrorHuman(err.message)}`
+          text: `⚠️ Terjadi gangguan pemrosesan: ${explainGeminiErrorHuman(err.message)}`,
+          showBridgeFixBtn: Boolean(gasUrl)
         });
       } finally {
         typingEl?.classList.add('hidden');
