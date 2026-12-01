@@ -732,10 +732,16 @@
       font-size: 16px;
       font-weight: 600;
       outline: none;
-      -webkit-user-select: text;
-      user-select: text;
+      -webkit-user-select: text !important;
+      user-select: text !important;
+      pointer-events: auto !important;
       touch-action: manipulation;
       transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    input, textarea, select {
+      -webkit-user-select: text !important;
+      user-select: text !important;
     }
 
     .field-input:focus, .field-select:focus {
@@ -940,6 +946,12 @@
       -webkit-backdrop-filter: blur(8px);
     }
 
+    .modal-backdrop.open.settled {
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      background: rgba(0, 0, 0, 0.58);
+    }
+
     .modal-backdrop.closing {
       display: flex;
       background: rgba(0, 0, 0, 0);
@@ -978,6 +990,14 @@
 
     .modal-backdrop.open.settled .modal-panel {
       transform: none;
+      will-change: auto;
+    }
+
+    .modal-backdrop.instant-open .modal-panel {
+      transition: none !important;
+      transform: none !important;
+      opacity: 1 !important;
+      will-change: auto !important;
     }
 
     .modal-backdrop.closing .modal-panel {
@@ -1980,12 +2000,12 @@
           <button type="button" class="btn btn-soft-red btn-sm" style="padding:4px 8px;" onclick="clearChatAttach()">Hapus</button>
         </div>
 
-        <form onsubmit="event.preventDefault();sendChatMessage();" style="display:flex;align-items:center;gap:8px;">
+        <form id="chat-form" onsubmit="event.preventDefault();sendChatMessage();" style="display:flex;align-items:center;gap:8px;position:relative;z-index:5;">
           <label class="icon-pill-btn" style="cursor:pointer;" title="Lampirkan Foto Struk">
             📷
             <input type="file" accept="image/*" class="hidden" onchange="onChatFileSelect(event)" />
           </label>
-          <input type="text" id="chat-input" class="field-input" enterkeyhint="send" autocomplete="off" style="flex:1;padding:10px 13px;font-size:16px;" placeholder="Ketik transaksi atau tanya saldo..." onclick="this.focus()" onfocus="handleChatInputFocus()" />
+          <input type="text" id="chat-input" class="field-input" inputmode="text" enterkeyhint="send" autocomplete="off" autocorrect="on" style="flex:1;padding:10px 13px;font-size:16px;" placeholder="Ketik transaksi atau tanya saldo..." ontouchend="forceFocusChatInput(event)" onclick="forceFocusChatInput(event)" onfocus="handleChatInputFocus()" />
           <button type="submit" class="btn btn-primary btn-sm" style="padding:10px 14px;min-height:42px;">Kirim</button>
         </form>
       </div>
@@ -2360,12 +2380,16 @@
     // =========================================================================
     const modalSettleTimers = {};
 
-    function openModal(id) {
+    function openModal(id, instant = false) {
       const el = document.getElementById(id);
       if (!el) return;
       clearTimeout(modalSettleTimers[id]);
-      el.classList.remove('closing', 'settled');
+      el.classList.remove('closing', 'settled', 'instant-open', 'keyboard-active');
       el.style.display = 'flex';
+      if (instant) {
+        el.classList.add('open', 'settled', 'instant-open');
+        return;
+      }
       requestAnimationFrame(() => {
         el.classList.add('open');
         modalSettleTimers[id] = setTimeout(() => {
@@ -2380,7 +2404,7 @@
       const el = document.getElementById(id);
       if (!el || !el.classList.contains('open')) return;
       clearTimeout(modalSettleTimers[id]);
-      el.classList.remove('open', 'settled', 'keyboard-active');
+      el.classList.remove('open', 'settled', 'instant-open', 'keyboard-active');
       el.style.height = '';
       el.style.top = '';
       el.classList.add('closing');
@@ -2390,6 +2414,21 @@
         const panel = el.querySelector('.modal-panel');
         if (panel) panel.style.transform = '';
       }, 280);
+    }
+
+    function forceFocusChatInput(e) {
+      if (e) e.stopPropagation();
+      const chatModal = document.getElementById('modal-chat');
+      if (chatModal) chatModal.classList.add('settled', 'instant-open');
+      const inp = document.getElementById('chat-input');
+      if (!inp) return;
+      inp.readOnly = false;
+      inp.disabled = false;
+      inp.focus();
+      try {
+        const len = inp.value.length;
+        inp.setSelectionRange(len, len);
+      } catch (err) {}
     }
 
     function syncChatViewportForKeyboard() {
@@ -2412,27 +2451,14 @@
 
     function handleChatInputFocus() {
       const chatModal = document.getElementById('modal-chat');
-      if (chatModal) chatModal.classList.add('settled');
-      setTimeout(syncChatViewportForKeyboard, 120);
-      setTimeout(syncChatViewportForKeyboard, 350);
+      if (chatModal) chatModal.classList.add('settled', 'instant-open');
+      setTimeout(syncChatViewportForKeyboard, 80);
+      setTimeout(syncChatViewportForKeyboard, 320);
     }
 
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', syncChatViewportForKeyboard);
       window.visualViewport.addEventListener('scroll', syncChatViewportForKeyboard);
-    }
-
-    function closeModal(id) {
-      const el = document.getElementById(id);
-      if (!el || !el.classList.contains('open')) return;
-      el.classList.remove('open');
-      el.classList.add('closing');
-      setTimeout(() => {
-        el.classList.remove('closing');
-        el.style.display = '';
-        const panel = el.querySelector('.modal-panel');
-        if (panel) panel.style.transform = '';
-      }, 280);
     }
 
     function initIosSheetGestures() {
@@ -5906,11 +5932,8 @@ Pedoman akurasi wajib:
         });
       }
       renderChatFeed();
-      openModal('modal-chat');
-      setTimeout(() => {
-        const inp = document.getElementById('chat-input');
-        if (inp) inp.focus();
-      }, 450);
+      openModal('modal-chat', true);
+      forceFocusChatInput();
     }
 
     function resetChat() {
@@ -5927,7 +5950,7 @@ Pedoman akurasi wajib:
       const inp = document.getElementById('chat-input');
       if (inp) {
         inp.value = txt;
-        inp.focus();
+        forceFocusChatInput();
       }
     }
 
