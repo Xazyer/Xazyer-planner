@@ -2905,7 +2905,7 @@ function doPost(e) {
       parts.push({ inlineData: { mimeType: mimeType, data: base64Image } });
     }
 
-    const result = callGeminiFreeModels(parts, Boolean(base64Image));
+    const result = callGeminiFreeModels(parts, Boolean(body.expectJson || base64Image));
     result.bridgeVersion = 3;
     return jsonOut(result);
   } catch (err) {
@@ -6085,7 +6085,10 @@ Jika pengguna hanya bertanya saldo/analisa dan tidak meminta mencatat transaksi,
           if (amount <= 0) continue;
           const type = ['income', 'expense', 'transfer'].includes(t.type) ? t.type : 'expense';
           const accId = matchAccountIdByName(t.accountName);
-          const toAccId = type === 'transfer' ? matchAccountIdByName(t.toAccountName) : '';
+          let toAccId = type === 'transfer' ? matchAccountIdByName(t.toAccountName) : '';
+          if (type === 'transfer' && toAccId === accId && state.accounts.length >= 2) {
+            toAccId = state.accounts.find(a => a.id !== accId)?.id || accId;
+          }
           const validCat = CATEGORIES.find(c => c.id.toLowerCase() === String(t.category || '').toLowerCase())?.id || (type === 'transfer' ? 'Transfer' : 'Lainnya');
           const uid = 'ai_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
           const itemObj = {
@@ -6197,7 +6200,7 @@ Jika pengguna hanya bertanya saldo/analisa dan tidak meminta mencatat transaksi,
           uid,
           type: isTransfer ? 'transfer' : isIncome ? 'income' : 'expense',
           accountId: accId,
-          toAccountId,
+          toAccountId: toAccId,
           accountName: isTransfer
             ? `${getAccountById(accId)?.name || 'Sumber'} → ${getAccountById(toAccId)?.name || 'Tujuan'}`
             : (getAccountById(accId)?.name || 'Rekening'),
