@@ -729,9 +729,12 @@
       border: 1px solid var(--border-subtle);
       background: var(--bg-input);
       color: var(--text-primary);
-      font-size: 14px;
+      font-size: 16px;
       font-weight: 600;
       outline: none;
+      -webkit-user-select: text;
+      user-select: text;
+      touch-action: manipulation;
       transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
 
@@ -973,6 +976,10 @@
       opacity: 1;
     }
 
+    .modal-backdrop.open.settled .modal-panel {
+      transform: none;
+    }
+
     .modal-backdrop.closing .modal-panel {
       transform: translateY(100%);
       opacity: 0.85;
@@ -1029,6 +1036,21 @@
       padding: 0;
       overflow: hidden;
       background: var(--bg-card);
+    }
+
+    #modal-chat.keyboard-active {
+      align-items: flex-end;
+      padding-top: var(--safe-top);
+    }
+
+    #modal-chat.keyboard-active .chat-panel {
+      height: 100%;
+      max-height: 100%;
+      border-radius: 20px 20px 0 0;
+    }
+
+    #modal-chat.keyboard-active .chat-footer {
+      padding-bottom: 10px;
     }
 
     .chat-feed {
@@ -1942,7 +1964,7 @@
         <span class="badge badge-blue">✨ Xazyer AI sedang memproses...</span>
       </div>
 
-      <div style="padding:10px 14px calc(12px + var(--safe-bottom));background:var(--bg-app);border-top:1px solid var(--border-subtle);">
+      <div class="chat-footer" style="padding:10px 14px calc(12px + var(--safe-bottom));background:var(--bg-app);border-top:1px solid var(--border-subtle);">
         <div class="no-scrollbar" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;">
           <button type="button" class="btn btn-soft btn-sm" style="flex-shrink:0;" onclick="fillChatPrompt('Beli kopi 28rb pakai GoPay & makan siang 35rb tunai')">☕ Kopi 28rb & makan 35rb</button>
           <button type="button" class="btn btn-soft btn-sm" style="flex-shrink:0;" onclick="fillChatPrompt('Top up DANA 200rb dari BNI admin 1000')">⇄ Top up DANA 200rb</button>
@@ -1963,8 +1985,8 @@
             📷
             <input type="file" accept="image/*" class="hidden" onchange="onChatFileSelect(event)" />
           </label>
-          <input type="text" id="chat-input" class="field-input" style="flex:1;padding:10px 13px;" placeholder="Ketik transaksi atau tanya saldo..." />
-          <button type="submit" class="btn btn-primary btn-sm" style="padding:10px 14px;">Kirim</button>
+          <input type="text" id="chat-input" class="field-input" enterkeyhint="send" autocomplete="off" style="flex:1;padding:10px 13px;font-size:16px;" placeholder="Ketik transaksi atau tanya saldo..." onclick="this.focus()" onfocus="handleChatInputFocus()" />
+          <button type="submit" class="btn btn-primary btn-sm" style="padding:10px 14px;min-height:42px;">Kirim</button>
         </form>
       </div>
     </div>
@@ -2336,14 +2358,68 @@
     // =========================================================================
     // 2. MODAL, SHEET GESTURES & TOAST HELPERS
     // =========================================================================
+    const modalSettleTimers = {};
+
     function openModal(id) {
       const el = document.getElementById(id);
       if (!el) return;
-      el.classList.remove('closing');
+      clearTimeout(modalSettleTimers[id]);
+      el.classList.remove('closing', 'settled');
       el.style.display = 'flex';
       requestAnimationFrame(() => {
         el.classList.add('open');
+        modalSettleTimers[id] = setTimeout(() => {
+          if (el.classList.contains('open')) {
+            el.classList.add('settled');
+          }
+        }, 430);
       });
+    }
+
+    function closeModal(id) {
+      const el = document.getElementById(id);
+      if (!el || !el.classList.contains('open')) return;
+      clearTimeout(modalSettleTimers[id]);
+      el.classList.remove('open', 'settled', 'keyboard-active');
+      el.style.height = '';
+      el.style.top = '';
+      el.classList.add('closing');
+      setTimeout(() => {
+        el.classList.remove('closing');
+        el.style.display = '';
+        const panel = el.querySelector('.modal-panel');
+        if (panel) panel.style.transform = '';
+      }, 280);
+    }
+
+    function syncChatViewportForKeyboard() {
+      const chatModal = document.getElementById('modal-chat');
+      if (!chatModal || !chatModal.classList.contains('open')) return;
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const keyboardOpen = (window.innerHeight - vv.height) > 120;
+      chatModal.classList.toggle('keyboard-active', keyboardOpen);
+      if (keyboardOpen) {
+        chatModal.style.height = `${Math.round(vv.height)}px`;
+        chatModal.style.top = `${Math.round(vv.offsetTop)}px`;
+        const feed = document.getElementById('chat-feed');
+        if (feed) feed.scrollTop = feed.scrollHeight;
+      } else {
+        chatModal.style.height = '';
+        chatModal.style.top = '';
+      }
+    }
+
+    function handleChatInputFocus() {
+      const chatModal = document.getElementById('modal-chat');
+      if (chatModal) chatModal.classList.add('settled');
+      setTimeout(syncChatViewportForKeyboard, 120);
+      setTimeout(syncChatViewportForKeyboard, 350);
+    }
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncChatViewportForKeyboard);
+      window.visualViewport.addEventListener('scroll', syncChatViewportForKeyboard);
     }
 
     function closeModal(id) {
@@ -5831,6 +5907,10 @@ Pedoman akurasi wajib:
       }
       renderChatFeed();
       openModal('modal-chat');
+      setTimeout(() => {
+        const inp = document.getElementById('chat-input');
+        if (inp) inp.focus();
+      }, 450);
     }
 
     function resetChat() {
